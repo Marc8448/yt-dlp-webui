@@ -143,6 +143,19 @@ def test_presets_build_valid_ytdlp_options(settings):
     assert "--embed-subs" not in build_args(settings, "audio-mp3", False, True)
 
 
+def test_playlist_template_puts_files_into_a_folder(settings):
+    import yt_dlp
+
+    entry = {"id": "abc", "title": "A/B: song", "ext": "mp3", "playlist_title": "My List",
+             "playlist_index": 3}
+    for playlist, expected in [(True, "My List/003 - A⧸B： song [abc].mp3"),
+                               (False, "3 - A⧸B： song [abc].mp3")]:
+        opts = build_ydl_opts(settings, "audio-mp3", playlist=playlist, subtitles=False)
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            path = ydl.prepare_filename(entry)
+        assert path == str(settings.download_dir / expected)
+
+
 def test_retention_deletes_old_files_and_marks_job_expired(settings):
     client, manager = make_client(settings)
     with client:
