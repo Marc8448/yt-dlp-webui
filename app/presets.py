@@ -50,12 +50,12 @@ PRESETS: dict[str, dict[str, Any]] = {
 
 DEFAULT_PRESET = "video-best"
 
-# "Channel/Playlist/01 - Title [id].ext" for playlists, "Title [id].ext" otherwise.
-OUTPUT_TEMPLATE = (
-    "%(playlist_title&{}/|)s"
-    "%(playlist_index&{} - |)s"
-    "%(title).150B [%(id)s].%(ext)s"
-)
+# Single videos: "Title [id].ext".
+# The folder separator must be literal template text: inside a field replacement
+# (e.g. "%(playlist_title&{}/|)s") --windows-filenames turns "/" into "⧸".
+OUTPUT_TEMPLATE = "%(playlist_index&{} - |)s%(title).150B [%(id)s].%(ext)s"
+# "Whole playlist": "Playlist name/001 - Title [id].ext".
+PLAYLIST_TEMPLATE = "%(playlist_title,playlist_id|Playlist)s/%(playlist_index|0)03d - %(title).150B [%(id)s].%(ext)s"
 
 
 def common_args(settings: Settings) -> list[str]:
@@ -78,7 +78,8 @@ def build_args(settings: Settings, preset: str, playlist: bool, subtitles: bool)
         raise ValueError(f"unknown preset: {preset}")
     spec = PRESETS[preset]
     args = common_args(settings) + list(spec["args"])
-    args += ["-o", OUTPUT_TEMPLATE, "--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"]
+    template = PLAYLIST_TEMPLATE if playlist else OUTPUT_TEMPLATE
+    args += ["-o", template, "--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"]
     if spec["kind"] == "video":
         args += ["--embed-chapters"]
         if subtitles:
