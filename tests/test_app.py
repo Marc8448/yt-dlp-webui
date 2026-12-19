@@ -12,7 +12,8 @@ from app.presets import PRESETS, build_args, build_ydl_opts
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(download_dir=tmp_path / "dl", config_dir=tmp_path / "cfg", max_concurrent=1)
+    return Settings(download_dir=tmp_path / "dl", config_dir=tmp_path / "cfg", max_concurrent=1,
+                    retention_minutes=30, max_storage_gb=10)
 
 
 def fake_runner(job, opts):
@@ -140,3 +141,67 @@ def test_presets_build_valid_ytdlp_options(settings):
     assert any(pp["key"] == "FFmpegExtractAudio" and pp["preferredcodec"] == "mp3" for pp in mp3["postprocessors"])
     assert mp3["ignoreerrors"]
     assert "--embed-subs" not in build_args(settings, "audio-mp3", False, True)
+
+
+def test_retention_deletes_old_files_and_marks_job_expired(settings):
+    client, manager = make_client(settings)
+    with client:
+        job_id = client.post("/api/jobs", json={"url": "https://youtu.be/abc"}).json()["id"]
+        job = wait_for(client, job_id)
+        assert job["available"] == ["Fake video [abc].mp4"] and not job["expired"]
+        files = client.get("/api/files").json()
+        assert files[0]["expires"] == pytest.approx(files[0]["modified"] + 30 * 60)
+
+        # nothing is old enough yet
+        assert manager.storage.cleanup() == 0
+        # 31 minutes later the file is gone, including an empty playlist folder
+        sub = settings.download_dir / "Some playlist"
+        sub.mkdir()
+        (sub / "01 - x.mp3").write_bytes(b"y")
+        assert manager.storage.cleanup(now=time.time() + 31 * 60) == 2
+        assert not sub.exists()
+        assert client.get("/api/files").json() == []
+        job = client.get("/api/jobs").json()[0]
+        assert job["expired"] and job["available"] == []
+
+
+def test_retention_disabled(settings):
+    settings.retention_minutes = 0
+    client, manager = make_client(settings)
+    with client:
+        (settings.download_dir / "keep.mp4").write_bytes(b"x")
+        assert manager.storage.cleanup(now=time.time() + 10**9) == 0
+        assert client.get("/api/files").json()[0]["expires"] is None
+
+
+def test_storage_limit_blocks_new_jobs(settings):
+    settings.max_storage_gb = 1 / 1024**2  # 1 KiB
+    client, _ = make_client(settings)
+    with client:
+        (settings.download_dir / "big.mp4").write_bytes(b"x" * 8192)
+        res = client.post("/api/jobs", json={"url": "https://youtu.be/abc"})
+        assert res.status_code == 507
+        assert "Storage limit" in res.json()["detail"]
+        meta = client.get("/api/meta").json()
+        assert meta["storage"]["limit"] == 1024 and meta["storage"]["used"] >= 8192
+        assert meta["retention_minutes"] == 30
+
+
+def test_storage_limit_stops_running_download(settings):
+    settings.max_storage_gb = 1 / 1024**2  # 1 KiB
+
+    def growing_runner(job, opts):
+        big = settings.temp_dir / job.id / "part.mp4.part"
+        big.parent.mkdir(parents=True, exist_ok=True)
+        big.write_bytes(b"x" * 8192)
+        manager.storage.invalidate()
+        for hook in opts["progress_hooks"]:
+            hook({"status": "downloading", "downloaded_bytes": 8192, "total_bytes": 10**6, "info_dict": {}})
+        return 0
+
+    client, manager = make_client(settings, runner=growing_runner)
+    with client:
+        job_id = client.post("/api/jobs", json={"url": "https://youtu.be/abc"}).json()["id"]
+        job = wait_for(client, job_id)
+        assert job["status"] == "error" and "Storage limit" in job["error"]
+        assert not (settings.temp_dir / job_id).exists()  # partial download removed

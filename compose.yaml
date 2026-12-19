@@ -1,28 +1,33 @@
 # yt-dlp-webui – one container: web UI + yt-dlp + ffmpeg + deno.
 #
-#   cp .env.example .env    # adjust paths/IDs
-#   docker compose up -d
+#   cp .env.example .env    # optional, defaults work
+#   docker compose up -d --build
+#
+# Downloads are temporary and live only inside the container: they are deleted
+# FILE_RETENTION_MINUTES after they finish, and everything is gone when the
+# container is recreated. MAX_STORAGE_GB caps how much disk the container may use.
 #
 # Behind Nginx Proxy Manager the container only needs to join the shared
 # "proxy" network; forward to http://yt-dlp-webui:8080.
 services:
   yt-dlp-webui:
-    image: ${IMAGE:-ghcr.io/marc8448/yt-dlp-webui:latest}
+    image: ${IMAGE:-yt-dlp-webui:local}
     build: .
     container_name: yt-dlp-webui
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Europe/Berlin}
-      PUID: ${PUID:-1000}
-      PGID: ${PGID:-1000}
       MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-2}
+      FILE_RETENTION_MINUTES: ${FILE_RETENTION_MINUTES:-30}
+      MAX_STORAGE_GB: ${MAX_STORAGE_GB:-10}
       YTDLP_AUTO_UPDATE: ${YTDLP_AUTO_UPDATE:-true}
       SUB_LANGS: ${SUB_LANGS:-en.*,de.*}
       AUTH_USERNAME: ${AUTH_USERNAME:-}
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}
-    volumes:
-      - ${DOWNLOAD_PATH:-./data/downloads}:/downloads
-      - ${CONFIG_PATH:-./data/config}:/config
+    # No volumes on purpose. To keep files/history on the host instead, add:
+    # volumes:
+    #   - /some/host/path/downloads:/downloads
+    #   - /some/host/path/config:/config     # also where cookies.txt goes
     # Uncomment for direct access without a reverse proxy:
     # ports:
     #   - "8080:8080"
