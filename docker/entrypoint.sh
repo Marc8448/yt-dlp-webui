@@ -8,7 +8,7 @@ if [ "$(id -u)" = "0" ]; then
   case "$(echo "${YTDLP_AUTO_UPDATE:-true}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on)
       log "updating yt-dlp (set YTDLP_AUTO_UPDATE=false to skip)…"
-      if timeout 180 pip install -q --upgrade "yt-dlp[default,curl-cffi]"; then
+      if timeout 180 pip install -q --upgrade "yt-dlp[default]"; then
         log "yt-dlp $(python -c 'from yt_dlp.version import __version__ as v; print(v)')"
       else
         log "update failed – continuing with the bundled version"

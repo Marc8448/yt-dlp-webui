@@ -62,6 +62,8 @@ jobs:
           docker exec smoke ffmpeg -hide_banner -version > /dev/null
           docker exec smoke deno --version
           docker exec smoke yt-dlp --version
+          # curl-cffi must stay out (hangs behind Docker's embedded DNS, see requirements.txt)
+          ! docker exec smoke python -c "import curl_cffi"
           # the app itself must not run as root (only tini, PID 1, does)
           docker top smoke -o pid,user,args
           APP_USER=$(docker top smoke -o pid,user,args | grep uvicorn | grep -v tini | awk '{print $2}' | head -n1)
