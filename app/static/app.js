@@ -1,10 +1,10 @@
 "use strict";
 
 const $ = (sel) => document.querySelector(sel);
-const state = { jobs: [], files: [], presets: [], tab: "queue", previewSeq: 0, filesLoaded: false };
+const state = { jobs: [], files: [], presets: [], tab: "queue", previewSeq: 0, filesLoaded: false, retention: 0 };
 const STATUS_LABEL = {
   queued: "Queued", running: "Downloading", processing: "Processing", done: "Done",
-  error: "Failed", cancelled: "Cancelled", interrupted: "Interrupted",
+  error: "Failed", cancelled: "Cancelled", interrupted: "Interrupted", expired: "Expired",
 };
 
 // ------------------------------------------------------------------ helpers
@@ -44,6 +44,11 @@ function fmtTime(ts) {
   return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : d.toLocaleDateString([], { day: "2-digit", month: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
+function fmtRemaining(expires) {
+  if (!expires) return "";
+  const min = Math.ceil((expires * 1000 - Date.now()) / 60000);
+  return min <= 1 ? "deleted in <1 min" : `deleted in ${min} min`;
+}
 function safeUrl(u) { return /^https?:\/\//i.test(u || "") ? u : ""; }
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -73,14 +78,21 @@ function fileUrl(path, inline = false) {
 async function loadMeta() {
   try {
     const meta = await api("api/meta");
-    state.presets = meta.presets;
-    const sel = $("#preset");
-    const saved = localStorage.getItem("preset");
-    sel.replaceChildren(...meta.presets.map((p) => el("option", { value: p.id, text: p.label })));
-    sel.value = meta.presets.some((p) => p.id === saved) ? saved : meta.default_preset;
-    updateSubsVisibility();
+    if (!state.presets.length) {
+      state.presets = meta.presets;
+      const sel = $("#preset");
+      const saved = localStorage.getItem("preset");
+      sel.replaceChildren(...meta.presets.map((p) => el("option", { value: p.id, text: p.label })));
+      sel.value = meta.presets.some((p) => p.id === saved) ? saved : meta.default_preset;
+      updateSubsVisibility();
+    }
     $("#versions").textContent = `yt-dlp ${meta.ytdlp_version} · WebUI ${meta.version}${meta.cookies ? " · cookies loaded" : ""}`;
-    $("#disk").textContent = `${fmtBytes(meta.disk.free)} free of ${fmtBytes(meta.disk.total)}`;
+    state.retention = meta.retention_minutes;
+    const parts = [];
+    if (meta.storage.limit) parts.push(`${fmtBytes(meta.storage.used)} of ${fmtBytes(meta.storage.limit)} used`);
+    else parts.push(`${fmtBytes(meta.disk.free)} free`);
+    if (meta.retention_minutes) parts.push(`files are kept ${meta.retention_minutes} min`);
+    $("#disk").textContent = parts.join(" · ");
   } catch (e) {
     toast(`Could not load settings: ${e.message}`, true);
   }
@@ -174,7 +186,8 @@ function presetLabel(id) { return state.presets.find((p) => p.id === id)?.label 
 
 function renderJob(job) {
   const node = $("#job-tpl").content.firstElementChild.cloneNode(true);
-  node.classList.add(job.status);
+  const shown = job.expired ? "expired" : job.status;
+  node.classList.add(shown);
   node.dataset.id = job.id;
   const thumb = node.querySelector(".thumb");
   if (safeUrl(job.thumbnail)) thumb.append(el("img", { src: job.thumbnail, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }));
@@ -183,8 +196,8 @@ function renderJob(job) {
   if (safeUrl(job.url)) title.href = job.url;
   title.title = job.title || job.url;
   const status = node.querySelector(".status");
-  status.textContent = STATUS_LABEL[job.status] || job.status;
-  status.classList.add(job.status);
+  status.textContent = STATUS_LABEL[shown] || shown;
+  status.classList.add(shown);
 
   const parts = [presetLabel(job.preset)];
   if (job.playlist) parts.push("playlist");
@@ -206,11 +219,14 @@ function renderJob(job) {
   if (job.error) { msg.textContent = job.error; msg.classList.add("err"); }
   else if (job.warning) { msg.textContent = job.warning; msg.classList.add("warn"); }
   else if (job.status === "running" && job.stage && job.stage !== "Downloading") { msg.textContent = job.stage; }
-  else if (job.status === "done" && job.files.length) {
-    if (job.files.length === 1) {
-      msg.append(el("a", { href: fileUrl(job.files[0]), text: `⬇ ${job.files[0].split("/").pop()}` }));
+  else if (job.expired) {
+    msg.textContent = state.retention ? `File deleted automatically after ${state.retention} min` : "File no longer available";
+  } else if (job.status === "done" && job.available.length) {
+    const left = state.retention && job.finished ? ` (${fmtRemaining(job.finished + state.retention * 60)})` : "";
+    if (job.available.length === 1) {
+      msg.append(el("a", { href: fileUrl(job.available[0]), text: `⬇ ${job.available[0].split("/").pop()}` }), left);
     } else {
-      msg.textContent = `${job.files.length} files saved`;
+      msg.textContent = `${job.available.length} files saved${left} – see Files`;
     }
   }
   const logBox = node.querySelector(".log");
@@ -269,7 +285,7 @@ function renderFiles() {
       el("div", { class: "icon", text: ext.slice(0, 4) }),
       el("div", { class: "info" },
         el("div", { class: "name", text: f.name, title: f.path }),
-        el("div", { class: "sub", text: [f.folder, fmtBytes(f.size), fmtTime(f.modified)].filter(Boolean).join(" · ") })),
+        el("div", { class: "sub", text: [f.folder, fmtBytes(f.size), fmtTime(f.modified), fmtRemaining(f.expires)].filter(Boolean).join(" · ") })),
       el("div", { class: "actions" },
         el("a", { class: "button", href: fileUrl(f.path, true), target: "_blank", rel: "noopener", text: "Open" }),
         el("a", { class: "button", href: fileUrl(f.path), text: "Download" }),
@@ -306,6 +322,13 @@ async function poll() {
   const busy = state.jobs.some((j) => ["queued", "running", "processing"].includes(j.status));
   setTimeout(poll, busy ? 1000 : 4000);
 }
+
+// Keep countdowns and the file list fresh (the server deletes expired files every minute).
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.tab === "files") refreshFiles(); else renderFiles();
+  loadMeta();
+}, 30000);
 
 // ------------------------------------------------------------------ wiring
 $("#add-form").addEventListener("submit", submitJob);

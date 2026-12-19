@@ -22,6 +22,13 @@ def _int(name: str, default: int, minimum: int = 1) -> int:
         return default
 
 
+def _float(name: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.getenv(name, default)))
+    except ValueError:
+        return default
+
+
 @dataclass
 class Settings:
     download_dir: Path = Path("/downloads")
@@ -33,6 +40,8 @@ class Settings:
     extra_args: list[str] = field(default_factory=list)
     auth_username: str = ""
     auth_password: str = ""
+    retention_minutes: int = 30  # 0 = keep files forever
+    max_storage_gb: float = 10.0  # 0 = no limit
 
     @property
     def temp_dir(self) -> Path:
@@ -42,6 +51,10 @@ class Settings:
     @property
     def jobs_file(self) -> Path:
         return self.config_dir / "jobs.json"
+
+    @property
+    def max_storage_bytes(self) -> int:
+        return int(self.max_storage_gb * 1024**3)
 
     @property
     def auth_enabled(self) -> bool:
@@ -61,6 +74,8 @@ class Settings:
             extra_args=shlex.split(os.getenv("YTDLP_EXTRA_ARGS", "")),
             auth_username=os.getenv("AUTH_USERNAME", ""),
             auth_password=os.getenv("AUTH_PASSWORD", ""),
+            retention_minutes=_int("FILE_RETENTION_MINUTES", 30, minimum=0),
+            max_storage_gb=_float("MAX_STORAGE_GB", 10.0),
         )
 
 

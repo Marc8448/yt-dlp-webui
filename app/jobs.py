@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -21,6 +22,7 @@ from yt_dlp.utils import DownloadCancelled
 
 from .config import Settings
 from .presets import build_ydl_opts
+from .storage import Storage
 
 log = logging.getLogger("yt-dlp-webui.jobs")
 
@@ -68,6 +70,10 @@ class Cancelled(DownloadCancelled):
     msg = "Cancelled by user"
 
 
+class OutOfSpace(DownloadCancelled):
+    msg = "Storage limit reached"
+
+
 class _JobLogger:
     """Collects yt-dlp messages into the job instead of printing them."""
 
@@ -100,8 +106,10 @@ class _JobLogger:
 
 
 class JobManager:
-    def __init__(self, settings: Settings, runner: Callable[[Job, dict[str, Any]], int] | None = None) -> None:
+    def __init__(self, settings: Settings, runner: Callable[[Job, dict[str, Any]], int] | None = None,
+                 storage: Storage | None = None) -> None:
         self.settings = settings
+        self.storage = storage or Storage(settings)
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
         self.cancel_flags: set[str] = set()
@@ -155,7 +163,14 @@ class JobManager:
     # ---------------------------------------------------------------- public API
     def all(self) -> list[dict[str, Any]]:
         with self.lock:
-            return [job.public() for job in sorted(self.jobs.values(), key=lambda j: j.created, reverse=True)]
+            jobs = sorted(self.jobs.values(), key=lambda j: j.created, reverse=True)
+            out = [job.public() for job in jobs]
+        root = self.settings.download_dir
+        for data in out:
+            # Files may have been removed by the retention cleaner or by hand.
+            data["available"] = [f for f in data["files"] if (root / f).is_file()]
+            data["expired"] = data["status"] == "done" and bool(data["files"]) and not data["available"]
+        return out
 
     def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
@@ -254,6 +269,10 @@ class JobManager:
             opts["paths"]["temp"] = str(self.settings.temp_dir / job.id)
             opts.update(self._hooks(job))
             failed = self._runner(job, opts)
+        except OutOfSpace:
+            job.error = self.storage.full_message()
+            self._finish(job, "error")
+            return
         except DownloadCancelled:
             self._finish(job, "interrupted" if self._closing else "cancelled")
             return
@@ -280,8 +299,15 @@ class JobManager:
             if job.id in self.cancel_flags:
                 raise Cancelled()
 
+        limit = self.settings.max_storage_bytes
+
+        def check_space() -> None:
+            if limit and self.storage.usage() >= limit:
+                raise OutOfSpace()
+
         def progress(d: dict[str, Any]) -> None:
             check_cancel()
+            check_space()
             info = d.get("info_dict") or {}
             self._update_meta(job, info)
             if d.get("status") == "downloading":
@@ -313,6 +339,11 @@ class JobManager:
                 job.stage = f"Processing ({name})" if name else "Processing"
 
         def finished_file(path: str) -> None:
+            try:
+                os.utime(path)  # the retention countdown starts when the file is finished
+            except OSError:
+                pass
+            self.storage.invalidate()
             try:
                 rel = str(Path(path).resolve().relative_to(self.settings.download_dir.resolve()))
             except ValueError:

@@ -88,12 +88,13 @@ ul { list-style: none; margin: 0; padding: 0; }
 .status.running, .status.processing { background: color-mix(in srgb, var(--info) 20%, transparent); color: var(--info); }
 .status.done { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
 .status.error { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); }
-.status.cancelled, .status.interrupted { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.status.cancelled, .status.interrupted, .status.expired { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
 .meta { color: var(--muted); font-size: .85rem; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar { height: 6px; border-radius: 99px; background: var(--card-2); margin-top: 8px; overflow: hidden; }
 .fill { height: 100%; width: 0; background: var(--info); border-radius: 99px; transition: width .4s ease; }
 .job.done .fill { background: var(--ok); }
 .job.error .fill { background: var(--err); }
+.job.expired { opacity: .65; }
 .job.processing .fill { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .45; } }
 .msg { font-size: .85rem; margin-top: 6px; overflow-wrap: anywhere; }

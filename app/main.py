@@ -23,12 +23,12 @@ from . import __version__
 from .config import Settings
 from .jobs import Job, JobManager, clean
 from .presets import DEFAULT_PRESET, PRESETS, build_info_opts, preset_list
+from .storage import StorageFull
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("yt-dlp-webui")
 
 STATIC_DIR = Path(__file__).parent / "static"
-HIDDEN_SUFFIXES = (".part", ".ytdl", ".tmp", ".temp")
 INFO_TIMEOUT = 45
 
 
@@ -59,16 +59,22 @@ class JobRequest(BaseModel):
 def create_app(settings: Settings | None = None, manager: JobManager | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     manager = manager or JobManager(settings)
+    storage = manager.storage
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         for path in (settings.download_dir, settings.temp_dir, settings.config_dir):
             path.mkdir(parents=True, exist_ok=True)
         manager.load()
+        storage.start()
         log.info("yt-dlp-webui %s (yt-dlp %s) – downloads: %s, parallel: %s, auth: %s",
                  __version__, ytdlp_version, settings.download_dir, settings.max_concurrent,
                  "on" if settings.auth_enabled else "off")
+        log.info("retention: %s, storage limit: %s",
+                 f"{settings.retention_minutes} min" if settings.retention_minutes else "off",
+                 f"{settings.max_storage_gb:g} GB" if settings.max_storage_gb else "off")
         yield
+        storage.stop()
         await asyncio.to_thread(manager.shutdown)
 
     app = FastAPI(title="yt-dlp-webui", version=__version__, lifespan=lifespan, docs_url="/api/docs",
@@ -100,6 +106,8 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
             "max_concurrent": settings.max_concurrent,
             "cookies": bool(settings.cookies_file and settings.cookies_file.is_file()),
             "disk": {"total": usage.total, "used": usage.used, "free": usage.free},
+            "storage": {"used": storage.usage(max_age=0), "limit": settings.max_storage_bytes},
+            "retention_minutes": settings.retention_minutes,
         }
 
     # ------------------------------------------------------------ info / preview
@@ -123,6 +131,10 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
 
     @app.post("/api/jobs", status_code=201)
     def create_job(req: JobRequest) -> dict[str, Any]:
+        try:
+            storage.check_space()
+        except StorageFull as exc:
+            raise HTTPException(507, str(exc)) from None
         job = Job(url=req.url, preset=req.preset, playlist=req.playlist, subtitles=req.subtitles,
                   title=req.title.strip(), thumbnail=req.thumbnail.strip())
         return manager.submit(job).public()
@@ -153,7 +165,7 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
     # ------------------------------------------------------------ files
     @app.get("/api/files")
     def list_files() -> list[dict[str, Any]]:
-        return _list_files(settings.download_dir)
+        return storage.list_files()
 
     @app.get("/api/files/download")
     def download_file(path: str, inline: bool = False) -> FileResponse:
@@ -169,14 +181,8 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         if not target.is_file():
             raise HTTPException(404, "File not found")
         target.unlink()
-        root = settings.download_dir.resolve()
-        parent = target.parent
-        while parent != root and root in parent.parents:  # drop now-empty playlist folders
-            try:
-                parent.rmdir()
-            except OSError:
-                break
-            parent = parent.parent
+        storage.remove_empty_parents(target)  # drop now-empty playlist folders
+        storage.invalidate()
         return {"ok": True}
 
     @app.exception_handler(ValueError)
@@ -232,24 +238,6 @@ def _safe_path(root: Path, rel: str) -> Path:
     if any(part.startswith(".") for part in target.relative_to(root).parts):
         raise HTTPException(400, "Invalid path")
     return target
-
-
-def _list_files(root: Path) -> list[dict[str, Any]]:
-    root = root.resolve()
-    files: list[dict[str, Any]] = []
-    if not root.is_dir():
-        return files
-    for path in root.rglob("*"):
-        rel = path.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts) or not path.is_file():
-            continue
-        if path.name.endswith(HIDDEN_SUFFIXES):
-            continue
-        stat = path.stat()
-        files.append({"path": str(rel), "name": path.name, "folder": str(rel.parent) if rel.parent != Path(".") else "",
-                      "size": stat.st_size, "modified": stat.st_mtime})
-    files.sort(key=lambda f: f["modified"], reverse=True)
-    return files[:5000]
 
 
 app = create_app()
