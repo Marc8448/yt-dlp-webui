@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>yt-dlp WebUI</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4.5-4.5M12 14 7.5 9.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      <span>yt-dlp <b>WebUI</b></span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="queue" role="tab">Downloads <span class="badge" id="active-count" hidden></span></button>
+      <button class="tab" data-tab="files" role="tab">Files <span class="badge muted" id="file-count" hidden></span></button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="card add" aria-label="New download">
+      <form id="add-form" autocomplete="off">
+        <div class="url-row">
+          <input id="url" type="url" inputmode="url" placeholder="Paste a YouTube (or other) link…" required>
+          <button type="button" id="paste" class="ghost" title="Paste from clipboard">Paste</button>
+        </div>
+        <div id="preview" class="preview" hidden></div>
+        <div class="options">
+          <label class="select">
+            <span>Format</span>
+            <select id="preset"></select>
+          </label>
+          <label class="check"><input type="checkbox" id="playlist"> Whole playlist</label>
+          <label class="check" id="subs-wrap"><input type="checkbox" id="subtitles"> Embed subtitles</label>
+          <button type="submit" id="submit" class="primary">Download</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="tab-queue" class="panel">
+      <div class="panel-head">
+        <h2>Queue &amp; history</h2>
+        <button id="clear" class="ghost small">Clear finished</button>
+      </div>
+      <ul id="jobs" class="jobs"></ul>
+      <p id="jobs-empty" class="empty">No downloads yet. Paste a link above to get started.</p>
+    </section>
+
+    <section id="tab-files" class="panel" hidden>
+      <div class="panel-head">
+        <h2>Downloaded files</h2>
+        <input id="filter" type="search" placeholder="Filter…">
+      </div>
+      <ul id="files" class="files"></ul>
+      <p id="files-empty" class="empty">No files yet.</p>
+    </section>
+  </main>
+
+  <footer>
+    <span id="disk"></span>
+    <span id="versions"></span>
+  </footer>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <template id="job-tpl">
+    <li class="job">
+      <div class="thumb"></div>
+      <div class="body">
+        <div class="title-row"><a class="title" target="_blank" rel="noopener noreferrer"></a><span class="status"></span></div>
+        <div class="meta"></div>
+        <div class="bar"><div class="fill"></div></div>
+        <div class="msg"></div>
+        <details class="log"><summary>Log</summary><pre></pre></details>
+      </div>
+      <div class="actions"></div>
+    </li>
+  </template>
+  <script src="app.js"></script>
+</body>
+</html>

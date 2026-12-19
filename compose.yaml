@@ -1,0 +1,34 @@
+# yt-dlp-webui – one container: web UI + yt-dlp + ffmpeg + deno.
+#
+#   cp .env.example .env    # adjust paths/IDs
+#   docker compose up -d
+#
+# Behind Nginx Proxy Manager the container only needs to join the shared
+# "proxy" network; forward to http://yt-dlp-webui:8080.
+services:
+  yt-dlp-webui:
+    image: ${IMAGE:-ghcr.io/marc8448/yt-dlp-webui:latest}
+    build: .
+    container_name: yt-dlp-webui
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-2}
+      YTDLP_AUTO_UPDATE: ${YTDLP_AUTO_UPDATE:-true}
+      SUB_LANGS: ${SUB_LANGS:-en.*,de.*}
+      AUTH_USERNAME: ${AUTH_USERNAME:-}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+    volumes:
+      - ${DOWNLOAD_PATH:-./data/downloads}:/downloads
+      - ${CONFIG_PATH:-./data/config}:/config
+    # Uncomment for direct access without a reverse proxy:
+    # ports:
+    #   - "8080:8080"
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
