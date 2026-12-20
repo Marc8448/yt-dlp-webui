@@ -38,8 +38,13 @@ class Settings:
     cookies_file: Path | None = None
     sub_langs: str = "en.*,de.*"
     extra_args: list[str] = field(default_factory=list)
+    auth_mode: str = ""  # "", "none", "password" or "proxy" ("" = password if credentials are set)
     auth_username: str = ""
     auth_password: str = ""
+    session_secret: str = ""
+    session_days: int = 30
+    proxy_user_header: str = "X-authentik-username"
+    logout_url: str = ""
     retention_minutes: int = 30  # 0 = keep files forever
     max_storage_gb: float = 10.0  # 0 = no limit
 
@@ -57,8 +62,29 @@ class Settings:
         return int(self.max_storage_gb * 1024**3)
 
     @property
+    def mode(self) -> str:
+        """Effective auth mode: none, password or proxy."""
+        mode = self.auth_mode.strip().lower()
+        if mode in {"none", "password", "proxy"}:
+            return mode
+        return "password" if self.auth_username and self.auth_password else "none"
+
+    @property
     def auth_enabled(self) -> bool:
-        return bool(self.auth_username and self.auth_password)
+        return self.mode == "password"
+
+    @property
+    def effective_logout_url(self) -> str:
+        if self.logout_url:
+            return self.logout_url
+        # Authentik forward auth (single application) signs out here.
+        return "/outpost.goauthentik.io/sign_out" if self.mode == "proxy" else ""
+
+    def validate(self) -> None:
+        if self.auth_mode.strip() and self.auth_mode.strip().lower() not in {"none", "password", "proxy"}:
+            raise ValueError(f"AUTH_MODE must be none, password or proxy (got '{self.auth_mode}')")
+        if self.mode == "password" and not (self.auth_username and self.auth_password):
+            raise ValueError("AUTH_MODE=password needs AUTH_USERNAME and AUTH_PASSWORD")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -72,8 +98,13 @@ class Settings:
             cookies_file=Path(cookies) if cookies else None,
             sub_langs=os.getenv("SUB_LANGS", "en.*,de.*"),
             extra_args=shlex.split(os.getenv("YTDLP_EXTRA_ARGS", "")),
+            auth_mode=os.getenv("AUTH_MODE", ""),
             auth_username=os.getenv("AUTH_USERNAME", ""),
             auth_password=os.getenv("AUTH_PASSWORD", ""),
+            session_secret=os.getenv("SESSION_SECRET", ""),
+            session_days=_int("SESSION_DAYS", 30),
+            proxy_user_header=os.getenv("PROXY_USER_HEADER", "X-authentik-username"),
+            logout_url=os.getenv("LOGOUT_URL", ""),
             retention_minutes=_int("FILE_RETENTION_MINUTES", 30, minimum=0),
             max_storage_gb=_float("MAX_STORAGE_GB", 10.0),
         )

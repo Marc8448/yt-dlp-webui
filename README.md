@@ -22,7 +22,8 @@ for YouTube).
 - Downloads interrupted by a restart can be retried (history is kept while the container lives)
 - yt-dlp updates itself on every container start, and the image is rebuilt weekly
 - Runs as non-root user (`PUID`/`PGID`), healthcheck included
-- Optional built-in basic auth (meant to sit behind a reverse proxy / SSO otherwise)
+- Three login modes: open (no login), built-in login page with logout, or behind an SSO proxy
+  (Authentik & co.) with the user name and a logout button in the UI
 
 Works with most sites yt-dlp supports, not only YouTube. Sites that require browser
 impersonation (curl-cffi) are not supported: curl-cffi is deliberately left out, because its
@@ -80,7 +81,12 @@ so update when nothing important is waiting to be downloaded.
 | `MAX_CONCURRENT_DOWNLOADS` | `2` | Parallel downloads |
 | `YTDLP_AUTO_UPDATE` | `true` | `pip install -U yt-dlp` on container start |
 | `SUB_LANGS` | `en.*,de.*` | Subtitle languages for “Embed subtitles” |
-| `AUTH_USERNAME` / `AUTH_PASSWORD` | empty | Enables HTTP basic auth when both are set |
+| `AUTH_MODE` | auto | `none`, `password` or `proxy` – see [Login](#login) |
+| `AUTH_USERNAME` / `AUTH_PASSWORD` | empty | Credentials for `password` mode |
+| `SESSION_SECRET` | random per start | Signs login cookies; set it so logins survive restarts |
+| `SESSION_DAYS` | `30` | How long a login stays valid |
+| `PROXY_USER_HEADER` | `X-authentik-username` | Header with the user name in `proxy` mode |
+| `LOGOUT_URL` | Authentik sign-out | Where the Logout button goes in `proxy` mode |
 | `HISTORY_LIMIT` | `200` | Finished jobs kept in the history |
 | `YTDLP_EXTRA_ARGS` | empty | Extra yt-dlp arguments for every download, e.g. `--limit-rate 5M` |
 | `COOKIES_FILE` | `/config/cookies.txt` | Netscape cookie file, used automatically if present |
@@ -105,11 +111,42 @@ extension) and save them as `cookies.txt` in the config folder (needs the `/conf
   .cache/                  yt-dlp / deno cache
 ```
 
+## Login
+
+Pick one with `AUTH_MODE` (in `.env`):
+
+| Mode | What users see | Set |
+|---|---|---|
+| `none` | The page opens directly, no login, no logout button | nothing (default when no password is set) |
+| `password` | A login page; a **Logout** button top right | `AUTH_USERNAME`, `AUTH_PASSWORD`, ideally `SESSION_SECRET` |
+| `proxy` | The SSO login of your proxy; user name + **Logout** button in the UI | `AUTH_MODE=proxy`, optionally `LOGOUT_URL`, `PROXY_USER_HEADER` |
+
+If `AUTH_MODE` is empty, the app uses `password` when both credentials are set and `none`
+otherwise, so older configs keep working.
+
+**password**: one shared account, stored only in your `.env`. Logins are kept in a signed,
+HTTP-only cookie for `SESSION_DAYS`; changing the password logs everyone out. After 10 wrong
+passwords from one IP, further attempts are blocked for 15 minutes. Scripts can still use HTTP
+basic auth (`curl -u user:pass …`).
+
+**proxy**: the app does no checking itself and trusts the proxy completely, so the container
+port must only be reachable through the proxy (keep `ports:` commented out). Defaults fit
+Authentik forward auth (header `X-authentik-username`, logout via
+`/outpost.goauthentik.io/sign_out`). Other examples:
+
+| Proxy | `PROXY_USER_HEADER` | `LOGOUT_URL` |
+|---|---|---|
+| Authentik (forward auth) | `X-authentik-username` | empty (default) |
+| Authelia | `Remote-User` | `https://auth.example.com/logout` |
+| oauth2-proxy | `X-Forwarded-User` | `/oauth2/sign_out` |
+
+**none**: anyone who can open the page can download and delete files. Only use it on a trusted
+network or behind something else that restricts access.
+
 ## Security
 
-The app has no user management. Put it behind a reverse proxy with SSO (e.g. Authentik forward
-auth) or set `AUTH_USERNAME`/`AUTH_PASSWORD`. Anyone with access can download to and delete
-from the download folder (file access is restricted to that folder).
+There is no per-user separation: everyone who gets in shares the same queue and files. File
+access through the UI/API is restricted to the download folder.
 
 ## API
 
@@ -118,6 +155,8 @@ Interactive docs at `/api/docs` (behind the same login as the UI). Main endpoint
 | Method | Path | |
 |---|---|---|
 | GET | `/api/health` | liveness (never requires auth) |
+| GET | `/api/me` | login mode, current user, logout URL |
+| POST | `/api/login` · `/api/logout` | `password` mode: `{"username", "password"}` → session cookie |
 | GET | `/api/meta` | versions, presets, disk/storage usage, retention time |
 | GET | `/api/info?url=…&playlist=false` | preview information |
 | GET/POST | `/api/jobs` | list (incl. `available` files and `expired` flag) / create (`{"url", "preset", "playlist", "subtitles"}`; `507` when the storage limit is reached) |
@@ -141,6 +180,7 @@ ffmpeg and deno must be on `PATH` for real downloads.
 ```
 app/
   main.py      FastAPI app + API routes
+  auth.py      login modes, session cookies, brute-force protection
   jobs.py      queue, worker threads, progress hooks, persistence
   storage.py   file listing, size limit, retention cleaner
   presets.py   download presets → yt-dlp options

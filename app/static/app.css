@@ -183,6 +183,22 @@ ul { list-style: none; margin: 0; padding: 0; }
 .icon-only span { display: none; }
 .icon-only { padding: 7px 9px !important; }
 
+/* ---------------------------------------------------------------- account / login */
+.account { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.topbar .tabs { margin-left: auto; }
+.topbar .tabs + .account { margin-left: 0; }
+.account-user { color: var(--muted); font-size: .85rem; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.login-page main { display: grid; place-items: center; min-height: 100vh; padding: 16px; }
+.login-card { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 14px; padding: 28px 24px;
+  animation: fade-in .35s ease; }
+.login-brand { justify-content: center; margin-bottom: 6px; font-size: 1.25rem; }
+.field { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: .9rem; }
+.field input { background: var(--card-2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; font-size: 1rem; }
+.login-card .primary { width: 100%; padding: 11px; margin-top: 4px; }
+.login-error { margin: 0; color: var(--err); font-size: .9rem; animation: fade-in .2s ease; }
+.shake { animation: shake .35s ease; }
+@keyframes shake { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
+
 /* ---------------------------------------------------------------- footer / toast */
 footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; max-width: 980px; width: 100%;
   margin: 0 auto; padding: 12px 16px 20px; color: var(--muted); font-size: .8rem; }
@@ -195,6 +211,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8p
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; }
   .brand span { display: none; }
+  .login-brand span { display: inline; }
+  .account-user { display: none; }
   #submit { width: 100%; margin-left: 0; }
   .job { flex-wrap: wrap; }
   .job .thumb { width: 86px; }

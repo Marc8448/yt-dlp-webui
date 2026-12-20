@@ -22,8 +22,14 @@ services:
       MAX_STORAGE_GB: ${MAX_STORAGE_GB:-10}
       YTDLP_AUTO_UPDATE: ${YTDLP_AUTO_UPDATE:-true}
       SUB_LANGS: ${SUB_LANGS:-en.*,de.*}
+      # Login: none | password (built-in login page) | proxy (SSO in front, e.g. Authentik)
+      AUTH_MODE: ${AUTH_MODE:-}
       AUTH_USERNAME: ${AUTH_USERNAME:-}
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_DAYS: ${SESSION_DAYS:-30}
+      PROXY_USER_HEADER: ${PROXY_USER_HEADER:-X-authentik-username}
+      LOGOUT_URL: ${LOGOUT_URL:-}
     # No volumes on purpose. To keep files/history on the host instead, add:
     # volumes:
     #   - /some/host/path/downloads:/downloads

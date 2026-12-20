@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (sel) => document.querySelector(sel);
-const state = { jobs: [], files: [], presets: [], tab: "queue", previewSeq: 0, filesLoaded: false, retention: 0 };
+const state = { authMode: "", jobs: [], files: [], presets: [], tab: "queue", previewSeq: 0, filesLoaded: false, retention: 0 };
 const STATUS_LABEL = {
   queued: "Queued", running: "Downloading", processing: "Processing", done: "Done",
   error: "Failed", cancelled: "Cancelled", interrupted: "Interrupted", expired: "Expired",
@@ -16,6 +16,10 @@ async function api(path, opts = {}) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }
+  if (res.status === 401 && state.authMode === "password") {
+    location.replace("login");
+    throw new Error("Not logged in");
+  }
   if (!res.ok) {
     let msg = data && data.detail;
     if (Array.isArray(msg)) msg = msg.map((d) => d.msg.replace(/^Value error, /, "")).join("; ");
@@ -72,6 +76,27 @@ function toast(msg, isError = false) {
 }
 function fileUrl(path, inline = false) {
   return `api/files/download?path=${encodeURIComponent(path)}${inline ? "&inline=true" : ""}`;
+}
+
+// ------------------------------------------------------------------ account
+async function loadAccount() {
+  try {
+    const me = await api("api/me");
+    state.authMode = me.mode;
+    if (me.mode === "password" && !me.authenticated) { location.replace("login"); return; }
+    const canLogout = me.mode === "password" || (me.mode === "proxy" && me.logout_url);
+    $("#account").hidden = !(canLogout || me.user);
+    $("#account-user").textContent = me.user || "";
+    $("#logout").hidden = !canLogout;
+    $("#logout").onclick = async () => {
+      if (me.mode === "password") {
+        try { await api("api/logout", { method: "POST" }); } catch { /* ignore */ }
+        location.replace("login");
+      } else {
+        location.href = me.logout_url;
+      }
+    };
+  } catch { /* older server or network error: no account box */ }
 }
 
 // ------------------------------------------------------------------ meta
@@ -490,6 +515,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 const preset = new URLSearchParams(location.search).get("url");
 if (preset) { $("#url").value = preset; history.replaceState(null, "", location.pathname); }
 
+loadAccount();
 loadMeta().then(() => { if (preset) schedulePreview(); });
 refreshFiles();
 poll();

@@ -122,14 +122,114 @@ def test_jobs_persist_and_running_becomes_interrupted(settings):
         assert job["id"] == job_id and job["status"] == "interrupted"
 
 
-def test_basic_auth(settings):
-    settings.auth_username, settings.auth_password = "marc", "secret"
+def test_auth_mode_none_is_open(settings):
     client, _ = make_client(settings)
     with client:
+        assert settings.mode == "none"
+        assert client.get("/api/jobs").status_code == 200
+        assert client.get("/api/me").json() == {"mode": "none", "authenticated": True, "user": "",
+                                                "logout_url": ""}
+        # no login page without password mode
+        assert client.get("/login", follow_redirects=False).status_code == 303
+
+
+def test_password_mode_login_page_session_and_logout(settings):
+    settings.auth_username, settings.auth_password = "admin", "secret"
+    client, _ = make_client(settings)
+    with client:
+        assert settings.mode == "password"  # chosen automatically when credentials are set
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/jobs").status_code == 401
-        token = base64.b64encode(b"marc:secret").decode()
+        assert "WWW-Authenticate" not in client.get("/api/jobs").headers  # no browser popup
+        res = client.get("/", follow_redirects=False)
+        assert res.status_code == 303 and res.headers["location"] == "login"
+        assert "Sign in" in client.get("/login").text
+        assert client.get("/app.css").status_code == 200
+        assert client.get("/api/me").json()["authenticated"] is False
+
+        assert client.post("/api/login", json={"username": "admin", "password": "nope"}).status_code == 401
+        res = client.post("/api/login", json={"username": "admin", "password": "secret"})
+        assert res.status_code == 200
+        assert "httponly" in res.headers["set-cookie"].lower()
+        assert client.get("/api/jobs").status_code == 200
+        assert client.get("/api/me").json() == {"mode": "password", "authenticated": True, "user": "admin",
+                                                "logout_url": ""}
+        assert client.get("/").status_code == 200
+
+        client.post("/api/logout")
+        assert client.get("/api/jobs").status_code == 401
+
+
+def test_password_mode_basic_auth_still_works_for_scripts(settings):
+    settings.auth_username, settings.auth_password = "admin", "secret"
+    client, _ = make_client(settings)
+    with client:
+        token = base64.b64encode(b"admin:secret").decode()
         assert client.get("/api/jobs", headers={"Authorization": f"Basic {token}"}).status_code == 200
+        bad = base64.b64encode(b"admin:wrong").decode()
+        assert client.get("/api/jobs", headers={"Authorization": f"Basic {bad}"}).status_code == 401
+
+
+def test_password_mode_rejects_forged_or_old_sessions(settings):
+    settings.auth_username, settings.auth_password, settings.session_secret = "admin", "secret", "s1"
+    client, _ = make_client(settings)
+    with client:
+        client.cookies.set("ytdlp_session", "YWRtaW4AOTk5OTk5OTk5OQ.deadbeef")
+        assert client.get("/api/jobs").status_code == 401
+        client.cookies.clear()
+        client.post("/api/login", json={"username": "admin", "password": "secret"})
+        cookie = client.cookies.get("ytdlp_session")
+    # Same secret survives a restart, a changed password invalidates sessions.
+    client2, _ = make_client(settings)
+    with client2:
+        client2.cookies.set("ytdlp_session", cookie)
+        assert client2.get("/api/jobs").status_code == 200
+    settings.auth_password = "new-password"
+    client3, _ = make_client(settings)
+    with client3:
+        client3.cookies.set("ytdlp_session", cookie)
+        assert client3.get("/api/jobs").status_code == 401
+
+
+def test_password_mode_locks_out_after_many_failures(settings, monkeypatch):
+    import asyncio as aio
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(aio, "sleep", no_sleep)
+    settings.auth_username, settings.auth_password = "admin", "secret"
+    client, _ = make_client(settings)
+    with client:
+        for _ in range(10):
+            client.post("/api/login", json={"username": "admin", "password": "x"})
+        res = client.post("/api/login", json={"username": "admin", "password": "secret"})
+        assert res.status_code == 429
+
+
+def test_proxy_mode_shows_user_and_logout_url(settings):
+    settings.auth_mode = "proxy"
+    client, _ = make_client(settings)
+    with client:
+        assert client.get("/api/jobs").status_code == 200
+        me = client.get("/api/me", headers={"X-authentik-username": "marc"}).json()
+        assert me == {"mode": "proxy", "authenticated": True, "user": "marc",
+                      "logout_url": "/outpost.goauthentik.io/sign_out"}
+    settings.logout_url = "https://sso.example.com/logout"
+    settings.proxy_user_header = "Remote-User"
+    client, _ = make_client(settings)
+    with client:
+        me = client.get("/api/me", headers={"Remote-User": "anna"}).json()
+        assert me["user"] == "anna" and me["logout_url"] == "https://sso.example.com/logout"
+
+
+def test_invalid_auth_config_fails_at_start(settings):
+    settings.auth_mode = "password"
+    with pytest.raises(ValueError):
+        make_client(settings)
+    settings.auth_mode = "magic"
+    with pytest.raises(ValueError):
+        make_client(settings)
 
 
 def test_presets_build_valid_ytdlp_options(settings):
