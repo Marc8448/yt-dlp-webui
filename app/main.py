@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import logging
-import secrets
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,12 +11,13 @@ from typing import Any
 
 import yt_dlp
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from yt_dlp.version import __version__ as ytdlp_version
 
 from . import __version__
+from .auth import COOKIE, PUBLIC_PATHS, Auth
 from .config import Settings
 from .jobs import Job, JobManager, clean
 from .presets import DEFAULT_PRESET, PRESETS, build_info_opts, preset_list
@@ -30,6 +28,11 @@ log = logging.getLogger("yt-dlp-webui")
 
 STATIC_DIR = Path(__file__).parent / "static"
 INFO_TIMEOUT = 45
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=500)
 
 
 class JobRequest(BaseModel):
@@ -58,7 +61,9 @@ class JobRequest(BaseModel):
 
 def create_app(settings: Settings | None = None, manager: JobManager | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    settings.validate()
     manager = manager or JobManager(settings)
+    auth = Auth(settings)
     storage = manager.storage
 
     @asynccontextmanager
@@ -68,8 +73,12 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         manager.load()
         storage.start()
         log.info("yt-dlp-webui %s (yt-dlp %s) – downloads: %s, parallel: %s, auth: %s",
-                 __version__, ytdlp_version, settings.download_dir, settings.max_concurrent,
-                 "on" if settings.auth_enabled else "off")
+                 __version__, ytdlp_version, settings.download_dir, settings.max_concurrent, settings.mode)
+        if settings.mode == "password" and not settings.session_secret:
+            log.info("SESSION_SECRET not set: logins are lost when the container restarts")
+        if settings.mode == "proxy":
+            log.warning("AUTH_MODE=proxy: the app trusts the reverse proxy completely – "
+                        "never publish its port directly")
         log.info("retention: %s, storage limit: %s",
                  f"{settings.retention_minutes} min" if settings.retention_minutes else "off",
                  f"{settings.max_storage_gb:g} GB" if settings.max_storage_gb else "off")
@@ -82,13 +91,54 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
     app.state.settings = settings
     app.state.manager = manager
 
-    # ------------------------------------------------------------ optional basic auth
+    # ------------------------------------------------------------ auth
     @app.middleware("http")
-    async def basic_auth(request: Request, call_next):
-        if settings.auth_enabled and request.url.path != "/api/health":
-            if not _auth_ok(request.headers.get("authorization", ""), settings):
-                return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="yt-dlp-webui"'})
+    async def require_login(request: Request, call_next):
+        path = request.url.path
+        if settings.mode == "password" and path not in PUBLIC_PATHS and auth.user(request) is None:
+            if path.startswith("/api/"):
+                return JSONResponse({"detail": "Not logged in"}, status_code=401)
+            return RedirectResponse("login", status_code=303)
+        if settings.mode != "password" and path in {"/login", "/login.html"}:
+            return RedirectResponse("./", status_code=303)
         return await call_next(request)
+
+    @app.get("/api/me")
+    def me(request: Request) -> dict[str, Any]:
+        user = auth.user(request)
+        return {
+            "mode": settings.mode,
+            "authenticated": user is not None,
+            "user": user or "",
+            "logout_url": settings.effective_logout_url if settings.mode == "proxy" else "",
+        }
+
+    @app.post("/api/login")
+    async def login(req: LoginRequest, request: Request) -> Response:
+        if settings.mode != "password":
+            raise HTTPException(400, "Login is disabled (AUTH_MODE is not 'password')")
+        client = request.client.host if request.client else "?"
+        if auth.blocked(client):
+            raise HTTPException(429, "Too many failed attempts – try again in 15 minutes")
+        if not auth.check_password(req.username, req.password):
+            auth.record_fail(client)
+            await asyncio.sleep(1)  # slow down guessing
+            raise HTTPException(401, "Wrong username or password")
+        auth.reset_fails(client)
+        res = JSONResponse({"ok": True})
+        res.set_cookie(COOKIE, auth.make_token(req.username), max_age=settings.session_days * 86400,
+                       httponly=True, samesite="lax", secure=request.url.scheme == "https", path="/")
+        return res
+
+    @app.post("/api/logout")
+    def logout() -> Response:
+        res = JSONResponse({"ok": True})
+        res.delete_cookie(COOKIE, path="/")
+        return res
+
+    @app.get("/login", include_in_schema=False)
+    def login_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "login.html")
 
     # ------------------------------------------------------------ meta
     @app.get("/api/health")
@@ -191,18 +241,6 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
 
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
     return app
-
-
-def _auth_ok(header: str, settings: Settings) -> bool:
-    scheme, _, encoded = header.partition(" ")
-    if scheme.lower() != "basic" or not encoded:
-        return False
-    try:
-        user, _, password = base64.b64decode(encoded).decode("utf-8").partition(":")
-    except (binascii.Error, UnicodeDecodeError):
-        return False
-    return secrets.compare_digest(user, settings.auth_username) & secrets.compare_digest(
-        password, settings.auth_password)
 
 
 def _extract_info(settings: Settings, url: str, playlist: bool) -> dict[str, Any]:
