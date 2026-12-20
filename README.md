@@ -4,7 +4,7 @@ A small self-hosted web UI for [yt-dlp](https://github.com/yt-dlp/yt-dlp). One c
 everything: the web app (FastAPI + plain HTML/JS), yt-dlp, ffmpeg and deno (needed by yt-dlp
 for YouTube).
 
-![yt-dlp WebUI: link preview, a running download and a finished one](docs/screenshot.png)
+![yt-dlp WebUI: link preview, a running download, a finished one and the logout button](docs/screenshot.png)
 
 ## Features
 
@@ -139,6 +139,26 @@ Authentik forward auth (header `X-authentik-username`, logout via
 | Authentik (forward auth) | `X-authentik-username` | empty (default) |
 | Authelia | `Remote-User` | `https://auth.example.com/logout` |
 | oauth2-proxy | `X-Forwarded-User` | `/oauth2/sign_out` |
+
+#### Example: behind Authentik with Nginx Proxy Manager
+
+1. In Authentik create a **Proxy provider** in *Forward auth (single application)* mode with
+   the external URL of the app (e.g. `https://yt.example.com`), an application for it, and bind
+   a group to the application to decide who may use it. Add the provider to the embedded outpost.
+2. In Nginx Proxy Manager forward the host to `http://yt-dlp-webui:8080` and paste Authentik's
+   *nginx (Nginx Proxy Manager)* snippet into the host's *Advanced* tab. It must pass the user on
+   with `proxy_set_header X-authentik-username $authentik_username;` (part of the snippet).
+3. `.env`:
+
+   ```bash
+   AUTH_MODE=proxy
+   ```
+
+4. `docker compose up -d --build`. The UI now shows the Authentik user name and a Logout button
+   that ends the Authentik session for this app.
+
+For long downloads, adding `proxy_buffering off;` inside the snippet's `location /` block lets
+nginx stream files straight to the browser instead of buffering them on its own disk.
 
 **none**: anyone who can open the page can download and delete files. Only use it on a trusted
 network or behind something else that restricts access.
